@@ -31,10 +31,16 @@ android {
         applicationId = "com.ankopala.minesweeper"
         minSdk = 24
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // 体积优化：只保留真机需要的 ABI（arm64 + arm32），
+        // 去掉 x86/x86_64（仅模拟器用），减少打包进去的原生库体积。
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     buildTypes {
