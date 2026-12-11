@@ -18,8 +18,10 @@ A simple minesweeper for Android. Built with Kotlin and Jetpack Compose — no a
 - **Flood fill** — tapping an empty cell reveals the whole connected region.
 - **Chord (quick reveal)** — tap a revealed number to auto-open its neighbors when the flags match.
 - **Two flag modes** — long-press, or a dedicated flag/reveal toggle button.
+- **Undo on mine** — hitting a mine prompts "Undo / Give up" instead of ending instantly, so one mis-tap won't ruin a run (toggle in settings, on by default).
 - **Optional timer & best times** — toggle both in settings; best times are stored per difficulty.
 - **Screen orientation** — lock to portrait or allow rotation.
+- **Chinese & English** — switch languages in settings; the change applies instantly and preserves your current game.
 - **Custom launcher icon** — a clean, geometric mine design.
 
 ## How to play

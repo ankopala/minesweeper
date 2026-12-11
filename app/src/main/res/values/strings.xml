@@ -47,6 +47,9 @@
     <string name="undo">撤回</string>
     <string name="give_up">认输</string>
 
+    <!-- 暂停 -->
+    <string name="paused_hint">已暂停</string>
+
     <!-- 胜利结算 -->
     <string name="win_title">🎉 恭喜通关！</string>
     <string name="win_difficulty">难度：%1$s</string>

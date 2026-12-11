@@ -1,5 +1,7 @@
 package com.ankopala.minesweeper
 
+import android.app.Activity
+import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.os.Bundle
@@ -30,7 +32,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedButton
@@ -43,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -64,7 +66,7 @@ import kotlinx.coroutines.delay
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
-    override fun attachBaseContext(newBase: android.content.Context) {
+    override fun attachBaseContext(newBase: Context) {
         val prefs = newBase.getSharedPreferences("minesweeper_settings", 0)
         // 语言解析规则：
         // - 玩家手动选过语言（prefs 里有 app_language）→ 永远用玩家的选择；
@@ -74,9 +76,9 @@ class MainActivity : ComponentActivity() {
             ?: if (newBase.resources.configuration.locales[0].language == "zh")
                 AppLanguage.CHINESE else AppLanguage.ENGLISH
         val tag = if (lang == AppLanguage.ENGLISH) "en" else "zh"
-        val locale = java.util.Locale.forLanguageTag(tag)
-        java.util.Locale.setDefault(locale)
-        val config = android.content.res.Configuration(newBase.resources.configuration)
+        val locale = Locale.forLanguageTag(tag)
+        Locale.setDefault(locale)
+        val config = Configuration(newBase.resources.configuration)
         config.setLocale(locale)
         super.attachBaseContext(newBase.createConfigurationContext(config))
     }
@@ -112,7 +114,7 @@ enum class AppLanguage(@StringRes val label: Int) {
 
 // 携带「当前语言 locale」的 context。切换语言时更新它，所有 str() 立即读新语言文案。
 // 用 staticCompositionLocalOf：仅切语言时变化，变化时触发依赖它的所有节点重组。
-private val LocalLocalizedContext = staticCompositionLocalOf<android.content.Context> {
+private val LocalLocalizedContext = staticCompositionLocalOf<Context> {
     error("LocalLocalizedContext 未注入")
 }
 
@@ -172,7 +174,7 @@ fun MinesweeperScreen() {
     }
     // 胜利结算弹窗
     var showResult by remember { mutableStateOf(false) }
-    var lastTime by remember { mutableStateOf(0L) }
+    var lastTime by remember { mutableLongStateOf(0L) }
     var newBest by remember { mutableStateOf(false) }
     // 「重开确认」弹窗：仅在游戏进行中点击笑脸时弹出
     var showRestartConfirm by remember { mutableStateOf(false) }
@@ -196,9 +198,9 @@ fun MinesweeperScreen() {
     }
 
     // 实时计时跳动的驱动：每 500ms 刷新一次
-    var tick by remember { mutableStateOf(0L) }
-    LaunchedEffect(game.status, timerVisible) {
-        if (timerVisible && game.status == GameStatus.PLAYING) {
+    var tick by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(game.status, game.paused, timerVisible) {
+        if (timerVisible && game.status == GameStatus.PLAYING && !game.paused) {
             while (true) {
                 tick = game.elapsedNow
                 delay(500)
@@ -214,7 +216,7 @@ fun MinesweeperScreen() {
     }
 
     // 应用屏幕方向设置到 Activity
-    val activity = context as? android.app.Activity
+    val activity = context as? Activity
     LaunchedEffect(orientationMode) {
         activity?.requestedOrientation = when (orientationMode) {
             OrientationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -320,7 +322,9 @@ fun MinesweeperScreen() {
             flagging = flagging,
             onToggleMode = { flagging = !flagging },
             onRestart = { onSmileyClick() },
-            onSettings = { showSettings = true }
+            onSettings = { showSettings = true },
+            onPause = { game.pause() },
+            onResume = { game.resume() }
         )
 
         Spacer(Modifier.height(4.dp))
@@ -603,11 +607,14 @@ fun StatusBar(
     flagging: Boolean,
     onToggleMode: () -> Unit,
     onRestart: () -> Unit,
-    onSettings: () -> Unit
+    onSettings: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit
 ) {
     val remaining = game.mineCount - game.flagsUsed
     // 关键：seconds 直接取 tick（上层每 500ms 更新的快照），确保秒数实时跳动
     val seconds = if (timerVisible) tick else 0L
+    val paused = game.paused
 
     val panelModifier = Modifier
         .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp))
@@ -635,20 +642,25 @@ fun StatusBar(
             }
         }
 
-        // 中间：笑脸 —— 显式居中，绝对在屏幕水平中线
+        // 中间：笑脸；暂停时变 ▶️（恢复），点击触发对应动作
         BarButton(
-            smiley(game.status),
-            onClick = onRestart,
+            if (paused) "▶️" else smiley(game.status),
+            onClick = if (paused) onResume else onRestart,
             modifier = Modifier.align(Alignment.Center)
         )
 
-        // 右区：计时（+ 设置）
+        // 右区：计时（+ 暂停/恢复入口 + 设置）
         Row(
             modifier = Modifier.align(Alignment.CenterEnd),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (timerVisible) {
                 ValueChip(formatTime(seconds))
+                Spacer(Modifier.width(6.dp))
+            }
+            // 暂停入口：计时器打开、游戏进行中、且未暂停时才显示 ⏸
+            if (timerVisible && game.status == GameStatus.PLAYING && !paused) {
+                BarButton("⏸", onClick = onPause)
                 Spacer(Modifier.width(6.dp))
             }
             BarButton("⚙️", onClick = onSettings)
@@ -677,7 +689,6 @@ private fun smiley(status: GameStatus): String = when (status) {
     GameStatus.LOST -> "😵"
     GameStatus.PENDING_LOSS -> "😵"
 }
-
 // 顶栏小按钮
 @Composable
 fun BarButton(
@@ -722,87 +733,107 @@ fun Board(
     val targetCell = 40.dp
     val isStandard = game.difficulty == Difficulty.STANDARD
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val density = LocalDensity.current
+    Box(modifier = modifier.fillMaxSize()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val density = LocalDensity.current
 
-        if (isStandard) {
-            // standard 档的动态行列数：maxWidth/maxHeight 是「父 Column 已扣掉安全区 inset + padding 后」的真实可用尺寸。
-            // n 个格子占 n*target + (n-1)*gap 宽，故 n = floor((W + gap) / (target + gap))。
-            val dynamicCols = ((maxWidth + gap) / (targetCell + gap)).toInt().coerceAtLeast(1)
-            val dynamicRows = ((maxHeight + gap) / (targetCell + gap)).toInt().coerceAtLeast(1)
-            // 组合完成后回传；key 为行列值，仅在尺寸变化时触发（避免组合期间改状态 + 重复布雷）
-            LaunchedEffect(dynamicCols, dynamicRows) {
-                game.setStandardBoard(dynamicCols, dynamicRows)
+            if (isStandard) {
+                // standard 档的动态行列数：maxWidth/maxHeight 是「父 Column 已扣掉安全区 inset + padding 后」的真实可用尺寸。
+                // n 个格子占 n*target + (n-1)*gap 宽，故 n = floor((W + gap) / (target + gap))。
+                val dynamicCols = ((maxWidth + gap) / (targetCell + gap)).toInt().coerceAtLeast(1)
+                val dynamicRows = ((maxHeight + gap) / (targetCell + gap)).toInt().coerceAtLeast(1)
+                // 组合完成后回传；key 为行列值，仅在尺寸变化时触发（避免组合期间改状态 + 重复布雷）
+                LaunchedEffect(dynamicCols, dynamicRows) {
+                    game.setStandardBoard(dynamicCols, dynamicRows)
+                }
+            }
+
+            // 渲染以逻辑层真实值为准（避免首次组合时动态值 > board.size 导致越界）
+            val cols = game.cols
+            val rows = game.rows
+
+            if (isStandard) {
+                // 像素级精确铺满：先换算成整数物理像素再除，余量（必然 < 列数/行数 个像素）
+                // 分摊给前面若干列/行，每列/行至多多 1px——任何相邻格子尺寸差至多 1 物理像素，
+                // 肉眼不可见，彻底消除「最后一列/行被明显拉伸」的取整累积误差。
+                val boardWpx = with(density) { maxWidth.toPx() }.toInt()
+                val boardHpx = with(density) { maxHeight.toPx() }.toInt()
+                val gapPx = with(density) { gap.toPx() }.toInt()
+                val cellWpx = (boardWpx - gapPx * (cols - 1)) / cols
+                val remW = (boardWpx - gapPx * (cols - 1)) - cellWpx * cols
+                val cellHpx = (boardHpx - gapPx * rows) / rows
+                val remH = (boardHpx - gapPx * rows) - cellHpx * rows
+
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.Top,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    for (row in 0 until rows) {
+                        // 本行高度：前 remH 行各多摊 1px，其余用基准值
+                        val rowHpx = cellHpx + if (row < remH) 1 else 0
+                        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                            for (col in 0 until cols) {
+                                // 本列宽度：前 remW 列各多摊 1px，其余用基准值
+                                val colWpx = cellWpx + if (col < remW) 1 else 0
+                                CellView(
+                                    cell = game.cell(row, col),
+                                    cellWidth = with(density) { colWpx.toDp() },
+                                    cellHeight = with(density) { rowHpx.toDp() },
+                                    onClick = { onReveal(row, col) },
+                                    onLongClick = { onFlag(row, col) }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(gap))
+                    }
+                }
+            } else {
+                // 固定档（初级/中级/高级）：格子数固定，整体等比缩放——格子保持正方形，一旦超出屏幕就整体缩小到刚好塞进屏幕。
+                // cellSize = min(可用宽/列, 可用高/行)：宽、高各算一个能塞下的格子边长，取较小者，
+                // 保证两个方向都不溢出；顶部对齐（Top）向上贴紧状态栏，横向居中。
+                val cellSize = minOf(
+                    (maxWidth - gap * (cols - 1)) / cols,
+                    (maxHeight - gap * rows) / rows
+                )
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.Top,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    for (row in 0 until rows) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                            for (col in 0 until cols) {
+                                CellView(
+                                    cell = game.cell(row, col),
+                                    cellWidth = cellSize,
+                                    cellHeight = cellSize,
+                                    onClick = { onReveal(row, col) },
+                                    onLongClick = { onFlag(row, col) }
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(gap))
+                    }
+                }
             }
         }
 
-        // 渲染以逻辑层真实值为准（避免首次组合时动态值 > board.size 导致越界）
-        val cols = game.cols
-        val rows = game.rows
-
-        if (isStandard) {
-            // 像素级精确铺满：先换算成整数物理像素再除，余量（必然 < 列数/行数 个像素）
-            // 分摊给前面若干列/行，每列/行至多多 1px——任何相邻格子尺寸差至多 1 物理像素，
-            // 肉眼不可见，彻底消除「最后一列/行被明显拉伸」的取整累积误差。
-            val boardWpx = with(density) { maxWidth.toPx() }.toInt()
-            val boardHpx = with(density) { maxHeight.toPx() }.toInt()
-            val gapPx = with(density) { gap.toPx() }.toInt()
-            val cellWpx = (boardWpx - gapPx * (cols - 1)) / cols
-            val remW = (boardWpx - gapPx * (cols - 1)) - cellWpx * cols
-            val cellHpx = (boardHpx - gapPx * rows) / rows
-            val remH = (boardHpx - gapPx * rows) - cellHpx * rows
-
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.Top,
-                horizontalAlignment = Alignment.CenterHorizontally
+        // 暂停遮罩：半透明变灰 + 居中提示，同时拦截触摸（点棋盘无效，只能点状态栏 ▶️ 恢复）
+        if (game.paused) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x66000000))
+                    .combinedClickable(onClick = { /* 拦截触摸，不做任何事 */ }),
+                contentAlignment = Alignment.Center
             ) {
-                for (row in 0 until rows) {
-                    // 本行高度：前 remH 行各多摊 1px，其余用基准值
-                    val rowHpx = cellHpx + if (row < remH) 1 else 0
-                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        for (col in 0 until cols) {
-                            // 本列宽度：前 remW 列各多摊 1px，其余用基准值
-                            val colWpx = cellWpx + if (col < remW) 1 else 0
-                            CellView(
-                                cell = game.cell(row, col),
-                                cellWidth = with(density) { colWpx.toDp() },
-                                cellHeight = with(density) { rowHpx.toDp() },
-                                onClick = { onReveal(row, col) },
-                                onLongClick = { onFlag(row, col) }
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(gap))
-                }
-            }
-        } else {
-            // 固定档（初级/中级/高级）：格子数固定，整体等比缩放——格子保持正方形，一旦超出屏幕就整体缩小到刚好塞进屏幕。
-            // cellSize = min(可用宽/列, 可用高/行)：宽、高各算一个能塞下的格子边长，取较小者，
-            // 保证两个方向都不溢出；顶部对齐（Top）向上贴紧状态栏，横向居中。
-            val cellSize = minOf(
-                (maxWidth - gap * (cols - 1)) / cols,
-                (maxHeight - gap * rows) / rows
-            )
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.Top,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                for (row in 0 until rows) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        for (col in 0 until cols) {
-                            CellView(
-                                cell = game.cell(row, col),
-                                cellWidth = cellSize,
-                                cellHeight = cellSize,
-                                onClick = { onReveal(row, col) },
-                                onLongClick = { onFlag(row, col) }
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(gap))
-                }
+                Text(
+                    text = str(R.string.paused_hint),
+                    color = Color.White,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }

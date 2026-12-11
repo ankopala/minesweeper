@@ -131,17 +131,45 @@ class MinesweeperGame(initialDifficulty: Difficulty) {
     // 计时：记录第一次翻开的时间戳（单调时钟）
     private var startTime: Long = 0
 
+    // 暂停相关：pausedAt = 本次暂停发生的时刻；pausedDuration = 累计暂停的总毫秒数。
+    // 计时用「补偿法」而非改 startTime：真实用时 = (now - startTime) - 暂停时长，
+    // 这样暂停/恢复不会破坏「第一次翻开才计时」的语义。
+    var paused by mutableStateOf(false)
+        private set
+    private var pausedAt = 0L
+    private var pausedDuration = 0L
+
     // 本局用时（秒）。胜利后有效，未结束时为 0
     var elapsedSeconds: Long = 0
         private set
 
-    // 实时用时（秒）：未开始为 0，进行中实时增长，结束停在定格值
+    // 实时用时（秒）：未开始为 0，进行中实时增长，结束停在定格值；暂停时冻结不涨
     val elapsedNow: Long
         get() = when {
             startTime == 0L -> 0L
             status != GameStatus.PLAYING -> elapsedSeconds
-            else -> (SystemClock.elapsedRealtime() - startTime) / 1000
+            else -> {
+                val now = SystemClock.elapsedRealtime()
+                val pausedMs = pausedDuration + if (paused) (now - pausedAt) else 0L
+                (now - startTime - pausedMs) / 1000
+            }
         }
+
+    // 暂停游戏：冻结计时（棋盘交互由各动作方法里 if(paused) 拦截）。
+    fun pause() {
+        if (!paused && status == GameStatus.PLAYING) {
+            paused = true
+            pausedAt = SystemClock.elapsedRealtime()
+        }
+    }
+
+    // 恢复游戏：把本次暂停的时长累计进 pausedDuration。
+    fun resume() {
+        if (paused) {
+            pausedDuration += SystemClock.elapsedRealtime() - pausedAt
+            paused = false
+        }
+    }
 
     init {
         newGame()
@@ -186,6 +214,9 @@ class MinesweeperGame(initialDifficulty: Difficulty) {
         minesPlaced = false
         startTime = 0
         elapsedSeconds = 0
+        paused = false
+        pausedAt = 0
+        pausedDuration = 0
         pendingMineRow = -1
         pendingMineCol = -1
     }
@@ -250,6 +281,7 @@ class MinesweeperGame(initialDifficulty: Difficulty) {
     /** 翻开一个格子。返回翻开后是否踩到雷（供 UI 决定后续处理）。 */
     fun reveal(row: Int, col: Int): Boolean {
         if (status != GameStatus.PLAYING) return false
+        if (paused) return false
         if (!inBounds(row, col)) return false
         val i = index(row, col)
         if (board[i].state == CellState.FLAGGED) return false
@@ -316,6 +348,7 @@ class MinesweeperGame(initialDifficulty: Difficulty) {
      */
     fun chordReveal(row: Int, col: Int): Boolean {
         if (status != GameStatus.PLAYING) return false
+        if (paused) return false
         if (!inBounds(row, col)) return false
         val i = index(row, col)
         val cell = board[i]
@@ -378,6 +411,7 @@ class MinesweeperGame(initialDifficulty: Difficulty) {
     /** 切换旗子状态（长按调用）。 */
     fun toggleFlag(row: Int, col: Int) {
         if (status != GameStatus.PLAYING) return
+        if (paused) return
         if (!inBounds(row, col)) return
         val i = index(row, col)
         when (board[i].state) {
@@ -431,9 +465,11 @@ class MinesweeperGame(initialDifficulty: Difficulty) {
         // 翻开的非雷格数量 == 总数 - 雷数，即胜利
         if (revealedCount == rows * cols - mineCount) {
             status = GameStatus.WON
-            // 结算用时
+            // 结算用时（扣除暂停时长，与 elapsedNow 一致）
             if (startTime > 0) {
-                elapsedSeconds = (SystemClock.elapsedRealtime() - startTime) / 1000
+                val now = SystemClock.elapsedRealtime()
+                val pausedMs = pausedDuration + if (paused) (now - pausedAt) else 0L
+                elapsedSeconds = (now - startTime - pausedMs) / 1000
             }
             // 胜利时自动给剩余雷格插旗
             for (i in board.indices) {
@@ -466,6 +502,9 @@ class MinesweeperGame(initialDifficulty: Difficulty) {
         sb.append(pendingMineRow).append('|')
         sb.append(pendingMineCol).append('|')
         sb.append(undoEnabled).append('|')
+        sb.append(paused).append('|')
+        sb.append(pausedAt).append('|')
+        sb.append(pausedDuration).append('|')
         sb.append(board.size).append('|')
         board.forEachIndexed { i, c ->
             if (i > 0) sb.append(',')
@@ -482,7 +521,7 @@ class MinesweeperGame(initialDifficulty: Difficulty) {
     fun restore(s: String) {
         try {
             val parts = s.split('|')
-            if (parts.size < 14) { newGame(); return }
+            if (parts.size < 17) { newGame(); return }
             difficulty = Difficulty.valueOf(parts[0])
             isLandscape = parts[1].toBoolean()
             standardRows = parts[2].toInt()
@@ -496,9 +535,12 @@ class MinesweeperGame(initialDifficulty: Difficulty) {
             pendingMineRow = parts[10].toInt()
             pendingMineCol = parts[11].toInt()
             undoEnabled = parts[12].toBoolean()
-            val size = parts[13].toInt()
+            paused = parts[13].toBoolean()
+            pausedAt = parts[14].toLong()
+            pausedDuration = parts[15].toLong()
+            val size = parts[16].toInt()
             board.clear()
-            val cells = parts[14].split(',')
+            val cells = parts[17].split(',')
             for (i in 0 until size) {
                 val f = cells[i].split(';')
                 board.add(

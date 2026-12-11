@@ -47,6 +47,9 @@
     <string name="undo">Undo</string>
     <string name="give_up">Give up</string>
 
+    <!-- Pause -->
+    <string name="paused_hint">Paused</string>
+
     <!-- Win dialog -->
     <string name="win_title">🎉 You win!</string>
     <string name="win_difficulty">Difficulty: %1$s</string>
